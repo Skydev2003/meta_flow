@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Meta Flow
 
-## Getting Started
+ส่วนขยาย Firefox และ Chrome สำหรับจัดคิวสร้างวิดีโอจากภาพต้นทางทีละช็อตบน Meta AI ใช้ React, TypeScript และ Zustand สำหรับสถานะคิว และ IndexedDB สำหรับเก็บโครงการกับไฟล์ภาพไว้ในเบราว์เซอร์
 
-First, run the development server:
+## ติดตั้ง
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+ต้องใช้ Node.js 22.18 ขึ้นไปและ npm สำหรับบิลด์จากซอร์ส
+
+```sh
+npm ci
+npm run build:extension
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+| เบราว์เซอร์ | วิธีติดตั้งจากโฟลเดอร์ |
+|---|---|
+| Firefox 128+ | เปิด `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → เลือก `dist/firefox/manifest.json` การติดตั้งแบบชั่วคราวจะหายเมื่อปิด Firefox |
+| Chrome 120+ | เปิด `chrome://extensions` → เปิด **Developer mode** → **Load unpacked** → เลือกโฟลเดอร์ `dist/chrome` |
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+กดไอคอน **Meta Flow** ในแถบเครื่องมือเพื่อเปิดแถบข้าง หากเปิด Meta AI อยู่ก่อนลงส่วนขยาย ให้รีเฟรชแท็บหนึ่งครั้ง
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## ใช้กับ `ep-01-frames`
 
-## Learn More
+1. เปิดแท็บ Meta AI ในหน้าต่างเดียวกับแถบข้าง
+2. กด **เลือกโฟลเดอร์** แล้วเลือก `ep-01-frames` ระบบจะจับคู่ภาพทั้ง 8 ช็อตกับพรอมต์วิดีโอจาก `README.md` ตามชื่อไฟล์
+3. เลือกช็อตเพื่อแก้ **พรอมต์วิดีโอ** หรือ **บทพูดในช็อต** การแก้บทพูดจะปรับเฉพาะข้อความในเครื่องหมายคำพูดของพรอมต์ กด **บันทึกพรอมต์** เพื่อเก็บการแก้ไข เมื่อรันคิว ระบบจะใช้ข้อความที่แก้ไว้ในแถบข้างด้วย
+4. กด **รันและส่งอัตโนมัติ** เพื่อวางแล้วส่งภาพกับพรอมต์ทีละช็อต หรือกด **ตรวจทีละช็อต** เพื่อกด **Send** เอง เปิดแถบข้างไว้ระหว่างรันและใช้ **พักคิว** เพื่อหยุดก่อนช็อตถัดไป สถานะ **ส่งแล้ว** หมายถึง Meta AI รับข้อความเข้าคิวแชต
+5. เมื่อได้คลิป เลือกช็อตแล้วกด **ตรวจคลิปแล้ว** หรือแก้คำพูดแล้วกด **บันทึกพรอมต์และเข้าคิวใหม่** เพื่อวางช็อตนั้นใหม่ เก็บผลเดิมไว้ตรวจเทียบได้ใน Meta AI
 
-To learn more about Next.js, take a look at the following resources:
+บน Chrome กด **หน้าต่างลอย** เพื่อเปิดแผงควบคุมอีกหน้าต่างหนึ่ง คิวทำงานผ่าน service worker ของส่วนขยาย จึงปิดแถบข้างหรือย่อหน้าต่าง Chrome ได้ระหว่างรัน ต้องเปิดแท็บ Meta AI เดิมและให้ Chrome ทำงานอยู่ หากปิดแท็บหรือออกจาก Chrome ให้ตรวจสถานะแล้วเริ่มคิวต่อด้วยตนเอง
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+หากเปิดคิวจากเวอร์ชันก่อนหน้า ให้เลือกโฟลเดอร์เดิมซ้ำเพื่ออ่านพรอมต์วิดีโอจาก README รุ่นปัจจุบัน ระบบเก็บสถานะเดิมและพรอมต์ที่เคยบันทึกแก้ไว้เมื่อจับคู่ไฟล์เดิมได้
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+ใช้ไฟล์ `shot-01.video.txt` คู่กับ `shot-01.png` เมื่อต้องการกำหนดพรอมต์แยกไฟล์ ส่วน **โหลดแผนช็อต** ใช้ตาราง Markdown ที่มีคอลัมน์ `ช็อต` และ `การเคลื่อนไหวหรือเสียงในคลิป` เพื่อเติมช่วงเวลาและสร้างพรอมต์สำหรับช็อตที่ยังไม่มีพรอมต์วิดีโอเฉพาะ
 
-## Deploy on Vercel
+ถ้า Meta AI รีเฟรชหน้าระหว่างรอส่งหรือส่วนขยายอ่านผลการส่งไม่ได้ คิวจะหยุดที่ช็อตนั้น ตรวจผลใน Meta AI แล้วเลือก **บันทึกว่าส่งแล้ว** หรือ **บันทึกพรอมต์และเข้าคิวใหม่** ก่อนรันต่อ ถ้า Meta AI ยังไม่แสดงภาพจากการวางอัตโนมัติ ให้กด **+** ใน Meta AI แล้วเลือกไฟล์ของช็อตนั้น จากนั้นกด **ใช้ภาพที่แนบแล้ว** ในแถบข้างเพื่อให้ Meta Flow วางพรอมต์และรอ Send ต่อ ไฟล์จะถูกส่งให้หน้า Meta AI เมื่อส่วนขยายวางภาพในช่องแนบของเว็บ
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## พัฒนาและทดสอบ
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `extension/src/episode.ts` อ่านโฟลเดอร์ แผนช็อต และพรอมต์
+- `extension/src/queue-store.ts` จัดคิวด้วย Zustand โดย `storage.ts` จัดเก็บคิวและภาพ
+- `extension/src/meta-client.ts`, `content.ts` และ `meta-composer.ts` เชื่อมแถบข้างกับช่องกรอกของ Meta AI
+- `npm run dev` เปิดหน้า Next.js สำหรับดูหน้าจอและลองนำเข้าไฟล์ การวางช็อตบน Meta AI ทำงานในแถบข้างของส่วนขยาย
+- `npm test`, `npm run lint` และ `npm run typecheck` ตรวจโค้ดและการนำเข้า
+- `META_FLOW_FIXTURE="/path/to/ep-01-frames" npm test` ทดสอบกับโฟลเดอร์จริงและแผนช็อตที่อยู่ข้างโฟลเดอร์
