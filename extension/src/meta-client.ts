@@ -47,7 +47,7 @@ async function sendStage(message: MetaRequest, tabId?: number): Promise<StageRec
   });
   if (!response?.ok) throw new Error(response?.message ?? "หน้า Meta AI ไม่ตอบกลับ");
   if (!response.token) throw new Error("ตัวเชื่อม Meta AI ยังไม่อัปเดต กรุณารีเฟรชแท็บ Meta AI");
-  return { tabId: tab.id, token: response.token };
+  return { tabId: tab.id, token: response.token, resultOccurrence: response.resultOccurrence };
 }
 
 export async function stageOnMeta(file: File, prompt: string, tabId?: number) {
@@ -76,6 +76,14 @@ export async function canPrepareOnMeta(tabId: number) {
   const response = await extensionApi?.tabs.sendMessage(tabId, { type: "meta-flow-ready" }).catch(() => undefined);
   if (!response?.ok || typeof response.ready !== "boolean") throw new Error("ตัวเชื่อม Meta AI ไม่พร้อม กรุณารีเฟรชแท็บ Meta AI แล้วรันต่อ");
   return response.ready;
+}
+
+export async function getVideoResult(tabId: number, fileName: string, occurrence: number) {
+  const response = await extensionApi?.tabs.sendMessage(tabId, { type: "meta-flow-video", fileName, occurrence }).catch(() => undefined);
+  if (!response?.ok || typeof response.ready !== "boolean") {
+    throw new Error("ตรวจผลวิดีโอจากแท็บเดิมไม่ได้ คิวหยุดที่ช็อตนี้");
+  }
+  return response;
 }
 
 export async function submitStagedOnMeta(receipt: StageReceipt, background = false) {

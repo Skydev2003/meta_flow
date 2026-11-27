@@ -8,7 +8,7 @@ const matches = ["https://www.meta.ai/*", "https://meta.ai/*"];
 const common = {
   manifest_version: 3,
   name: "Meta Flow",
-  version: "0.2.0",
+  version: "0.2.5",
   description: "จัดคิวภาพต้นทางและพรอมต์วิดีโอสำหรับ Meta AI",
   host_permissions: matches,
   content_scripts: [{ matches, js: ["content.js"], run_at: "document_idle" }],
@@ -37,7 +37,7 @@ for (const browser of versions) {
     browser_specific_settings: { gecko: { id: "meta-flow@local", strict_min_version: "128.0", data_collection_permissions: { required: ["websiteContent"] } } },
   } : {
     minimum_chrome_version: "120",
-    permissions: ["sidePanel", "storage", "alarms"],
+    permissions: ["sidePanel", "storage", "alarms", "nativeMessaging"],
     side_panel: { default_path: "panel.html" },
     background: { service_worker: "chrome-background.js" },
   };

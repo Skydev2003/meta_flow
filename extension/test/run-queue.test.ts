@@ -45,3 +45,33 @@ test("pausing during staging prevents automatic submission of that draft", async
     wait: async () => {},
   });
 });
+
+test("a sent shot blocks the next shot until its video is confirmed, and resumes without resending", async () => {
+  const episode = { shots: [{ id: "01", status: "generating" }, { id: "02", status: "pending" }] } as Episode;
+  const events: string[] = [];
+  let polls = 0;
+  await runQueue({
+    current: () => episode,
+    isPaused: () => false,
+    prepare: async (shot) => {
+      assert.equal(episode.shots[0].status, "ready");
+      events.push("prepare " + shot.id);
+      return { tabId: 1, token: shot.id };
+    },
+    progress: async () => "sent",
+    markSent: async (id) => {
+      events.push("sent " + id);
+      episode.shots.find((shot) => shot.id === id)!.status = "generating";
+    },
+    result: async (shot) => {
+      events.push("result " + shot.id);
+      return shot.id === "01" && ++polls < 3 ? "waiting" : "ready";
+    },
+    markReady: async (id) => {
+      events.push("ready " + id);
+      episode.shots.find((shot) => shot.id === id)!.status = "ready";
+    },
+    wait: async () => {},
+  });
+  assert.deepEqual(events, ["result 01", "result 01", "result 01", "ready 01", "prepare 02", "sent 02", "result 02", "ready 02"]);
+});

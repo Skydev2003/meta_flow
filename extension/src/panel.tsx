@@ -2,14 +2,14 @@
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { chromeHost, openFloatingPanel, watchQueueJob } from "./background-api";
-import { editDialogue, getDialogue, type Shot } from "./episode";
+import { editDialogue, getDialogue, hasRunnableShots, type Shot } from "./episode";
 import { Icon } from "./icons";
 import { openMeta } from "./meta-client";
 import { useQueue } from "./queue-store";
 import { loadImage } from "./storage";
 import "./panel.css";
 
-const statuses = { pending: "รอวาง", staged: "รอส่ง", sent: "ส่งแล้ว", done: "ตรวจแล้ว" };
+const statuses = { pending: "รอวาง", staged: "รอส่ง", sent: "ส่งไว้ก่อนหน้า", generating: "รอวิดีโอ", ready: "คลิปพร้อม", done: "ตรวจแล้ว" };
 const sources = { default: "พรอมต์พื้นฐาน", plan: "จากแผนช็อต", readme: "จาก README.md", custom: "พรอมต์กำหนดเอง" };
 
 function useImage(id: string, revision: string) {
@@ -108,10 +108,12 @@ function ShotEditor({ shot, revision }: { shot: Shot; revision: string }) {
             {!running && <button className="secondary" disabled={busy} onClick={() => void markSent()}>บันทึกว่าส่งแล้ว</button>}
             <button className="quiet" disabled={busy || running || !prompt.trim()} onClick={() => void reopen(prompt)}>บันทึกพรอมต์และเข้าคิวใหม่</button>
           </>
+        ) : shot.status === "generating" ? (
+          <p>กำลังรอวิดีโอของช็อตนี้ในแชต Meta AI</p>
         ) : (
           <>
             <button className="secondary" disabled={busy || running || !prompt.trim()} onClick={() => void reopen(prompt)}>บันทึกพรอมต์และเข้าคิวใหม่</button>
-            {shot.status === "sent" && <button className="quiet" disabled={busy || running || !prompt.trim()} onClick={() => void finish(prompt)}><Icon name="check" /> ตรวจคลิปแล้ว</button>}
+            {(shot.status === "sent" || shot.status === "ready") && <button className="quiet" disabled={busy || running || !prompt.trim()} onClick={() => void finish(prompt)}><Icon name="check" /> ตรวจคลิปแล้ว</button>}
           </>
         )}
       </div>
@@ -131,6 +133,8 @@ export function Panel() {
   const paused = useQueue((state) => state.paused);
   const startRun = useQueue((state) => state.startRun);
   const pauseRun = useQueue((state) => state.pauseRun);
+  const restartRun = useQueue((state) => state.restartRun);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const notice = useQueue((state) => state.notice);
   const select = useQueue((state) => state.select);
   const importFolder = useQueue((state) => state.importFolder);
@@ -140,8 +144,10 @@ export function Panel() {
   const notify = useQueue((state) => state.notify);
   const selected = episode?.shots.find((shot) => shot.id === selectedId);
   const done = episode?.shots.filter((shot) => shot.status === "done").length ?? 0;
-  const sent = episode?.shots.filter((shot) => shot.status === "sent" || shot.status === "done").length ?? 0;
-  const canRun = !busy && episode?.shots.some((shot) => shot.status === "pending" || shot.status === "staged");
+  const ready = episode?.shots.filter((shot) => shot.status === "ready" || shot.status === "done").length ?? 0;
+  const hasProgress = episode?.shots.some((shot) => shot.status !== "pending");
+  const canRun = !busy && episode && (chromeHost?.storage ? hasRunnableShots(episode.shots)
+    : episode.shots.some((shot) => shot.status === "pending" || shot.status === "staged"));
 
   useEffect(() => {
     const synchronize = () => void syncBackground().catch(() => {});
@@ -179,7 +185,7 @@ export function Panel() {
       <header className="topbar">
         <div className="brand"><span><Icon name="film" size={19} /></span> Meta Flow</div>
         <div className="top-actions">
-          {chromeHost?.storage && <button className="secondary" onClick={() => void openFloatingPanel().catch(() => notify("เปิดหน้าต่างลอยไม่สำเร็จ", true))}><Icon name="window" size={16} /> หน้าต่างลอย</button>}
+          {chromeHost?.storage && <button className="secondary" onClick={() => void openFloatingPanel().catch((error: Error) => notify(error.message, true))}><Icon name="window" size={16} /> หน้าต่างลอย</button>}
           <button className="quiet meta-link" onClick={() => void openMeta().catch(() => notify("เปิดแท็บ Meta AI ไม่สำเร็จ", true))}>Meta AI <Icon name="external" size={15} /></button>
         </div>
       </header>
@@ -199,20 +205,33 @@ export function Panel() {
               <div className="run-summary">
                 <span className={`run-dot ${running ? "active" : ""}`} aria-hidden="true" />
                 <span>{running ? (paused ? "กำลังพักคิว" : "กำลังรันคิว") : "การส่งช็อต"}</span>
-                <strong>ส่ง {sent} / {episode.shots.length}</strong>
+                <strong>คลิปพร้อม {ready} / {episode.shots.length}</strong>
               </div>
-              <progress aria-label="ช็อตที่ส่งแล้ว" max={episode.shots.length} value={sent} />
+              <progress aria-label="คลิปวิดีโอที่พร้อม" max={episode.shots.length} value={ready} />
               <div className="run-controls">
                 {running ? (
                   <button className="secondary" disabled={paused} onClick={pauseRun}>{paused ? "กำลังพักคิว…" : "พักคิว"}</button>
                 ) : (
                   <>
-                    <button className="primary" disabled={!canRun} onClick={() => void startRun(true)}><Icon name="play" size={16} /> รันและส่งอัตโนมัติ</button>
+                    <button className="primary" disabled={!canRun} onClick={() => void startRun(true)}><Icon name="play" size={16} /> {hasProgress && canRun ? "รันต่ออัตโนมัติ" : "รันและส่งอัตโนมัติ"}</button>
                     <button className="secondary" disabled={!canRun} onClick={() => void startRun()}>ตรวจทีละช็อต</button>
+                    {chromeHost?.storage && hasProgress &&
+                      <button className="secondary" disabled={busy} aria-expanded={confirmRestart} onClick={() => setConfirmRestart(!confirmRestart)}>เริ่มตอนใหม่</button>}
                   </>
                 )}
                 {running && !autoSend && <p>รอให้กด Send ใน Meta AI</p>}
               </div>
+              {!running && confirmRestart && hasProgress && (
+                <div className="restart-box">
+                  <p>นำทุกช็อตกลับเข้าคิวจากช็อตแรก โดยเก็บภาพต้นทางและพรอมต์ที่แก้ไว้</p>
+                  <div className="run-controls">
+                    <button className="primary" disabled={busy} onClick={() => {
+                      void restartRun().then((ok) => { if (ok) setConfirmRestart(false); });
+                    }}>ตั้งคิวจากช็อตแรก</button>
+                    <button className="secondary" disabled={busy} onClick={() => setConfirmRestart(false)}>ยกเลิก</button>
+                  </div>
+                </div>
+              )}
             </section>
             <section className="queue" aria-labelledby="queue-title">
               <div className="queue-head">

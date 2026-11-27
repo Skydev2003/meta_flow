@@ -1,7 +1,7 @@
 import type { StageReceipt } from "./protocol";
 
 export type PromptSource = "default" | "plan" | "readme" | "custom";
-export type ShotStatus = "pending" | "staged" | "sent" | "done";
+export type ShotStatus = "pending" | "staged" | "sent" | "generating" | "ready" | "done";
 
 export interface Shot {
   id: string;
@@ -14,6 +14,9 @@ export interface Shot {
   source: PromptSource;
   status: ShotStatus;
   receipt?: StageReceipt;
+  resultTabId?: number;
+  resultPath?: string;
+  resultOccurrence?: number;
 }
 
 export interface Episode {
@@ -22,11 +25,34 @@ export interface Episode {
   folder: string;
   title: string;
   shots: Shot[];
+  freshChat?: boolean;
 }
 
 export interface EpisodeImport {
   episode: Episode;
   images: Map<string, File>;
+}
+
+export function restartEpisode(previous: Episode): Episode {
+  return {
+    ...previous,
+    id: crypto.randomUUID(),
+    revision: crypto.randomUUID(),
+    freshChat: true,
+    shots: previous.shots.map((shot) => {
+      const next: Shot = { ...shot, status: "pending" };
+      delete next.receipt;
+      delete next.resultTabId;
+      delete next.resultPath;
+      delete next.resultOccurrence;
+      return next;
+    }),
+  };
+}
+
+export function hasRunnableShots(shots: Shot[]) {
+  return shots.some((shot) => ["pending", "staged", "generating"].includes(shot.status))
+    || shots.findLast((shot) => ["sent", "ready", "done"].includes(shot.status))?.status === "sent";
 }
 
 const imagePattern = /\.(?:png|jpe?g|webp)$/i;

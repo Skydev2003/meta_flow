@@ -28,14 +28,16 @@ async function read<T>(store: string, key: string): Promise<T | undefined> {
 export const loadEpisode = () => read<Episode>("episode", "current");
 export const loadImage = (id: string) => read<File>("images", id);
 
-export async function saveEpisode(episode: Episode, images?: EpisodeImport["images"]) {
+export async function saveEpisode(episode: Episode, images?: EpisodeImport["images"], previousRun?: Episode) {
   const database = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
       const transaction = database.transaction(images ? ["episode", "images"] : ["episode"], "readwrite");
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error ?? new Error("บันทึกคิวไม่สำเร็จ"));
-      transaction.objectStore("episode").put(episode, "current");
+      const episodes = transaction.objectStore("episode");
+      episodes.put(episode, "current");
+      if (previousRun) episodes.put(previousRun, "previous-run");
       if (images) {
         const store = transaction.objectStore("images");
         store.clear();

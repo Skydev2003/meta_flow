@@ -9,7 +9,8 @@
     "lint": "eslint",
     "build:extension": "node extension/build.mjs",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test extension/test/*.test.ts",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "install:overlay": "node extension/native/install.mjs"
   },
   "dependencies": {
     "next": "16.4.6",

@@ -1,4 +1,4 @@
-import type { StageProgress } from "./protocol";
+import { metaChatPath, type StageProgress } from "./protocol";
 
 const composerSelector = 'textarea, [contenteditable="true"]:not([contenteditable="true"] [contenteditable="true"])';
 const composerLabel = /ask meta ai|message meta ai|ถาม meta ai|ส่งข้อความถึง meta ai|describe (?:your|the) (?:video|animation)/i;
@@ -148,35 +148,65 @@ function fillPrompt(composer: HTMLElement, prompt: string) {
       selection.removeAllRanges();
       selection.addRange(end);
     }
+    if (composer.matches('[data-lexical-editor="true"]')) {
+      const clipboard = new DataTransfer();
+      clipboard.setData("text/plain", prompt);
+      const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard });
+      if (!composer.dispatchEvent(paste) || normalize(textOf(composer))) return;
+      const caret = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+      if (caret && composer.contains(caret.startContainer)) {
+        const target = new StaticRange({
+          startContainer: caret.startContainer, startOffset: caret.startOffset,
+          endContainer: caret.endContainer, endOffset: caret.endOffset,
+        });
+        const beforeInput = new InputEvent("beforeinput", {
+          bubbles: true, cancelable: true, inputType: "insertText", data: prompt, targetRanges: [target],
+        });
+        if (!composer.dispatchEvent(beforeInput) || normalize(textOf(composer))) return;
+      }
+    }
     document.execCommand("insertText", false, prompt);
   }
 }
 
-function fillAttachedPrompt(composer: HTMLElement, prompt: string) {
-  if (normalize(textOf(composer))) throw new Error("ภาพปรากฏแล้ว แต่ช่องกรอกมีข้อความอยู่ กรุณาตรวจช่องกรอกก่อนวางพรอมต์");
-  const scope = findScope(composer);
-  const inlineCount = composer.querySelectorAll(inlineImageSelector).length;
-  fillPrompt(composer, prompt);
-  if (comparablePrompt(textOf(composer)) !== comparablePrompt(prompt)) {
-    throw new Error("ภาพปรากฏแล้ว แต่ยืนยันพรอมต์ไม่ได้ กรุณาตรวจช่องกรอกก่อนกด Send");
-  }
-  if (!attachments(scope).size || composer.querySelectorAll(inlineImageSelector).length < inlineCount) {
-    throw new Error("ภาพแนบหายไประหว่างกรอกพรอมต์ กรุณาตรวจช่องกรอกก่อนกด Send");
-  }
-}
-
-export function stageExistingAttachment(prompt: string, fileName: string) {
-  const composer = findComposer();
-  if (!composer) throw new Error("เปิดช่องแชต Meta AI หลังจากเลือกไฟล์");
+function singleAttachment(composer: HTMLElement) {
   const found = [...attachments(findScope(composer))];
   const inline = found.filter((element) => element.matches(inlineImageSelector));
   const images = found.filter((element) => element instanceof HTMLImageElement);
-  if ((inline.length || images.length) !== 1) throw new Error("แนบภาพของช็อตนี้เพียงหนึ่งภาพบน Meta AI ก่อน แล้วกดใช้ภาพที่แนบแล้ว");
-  const uploadedName = (inline[0]?.querySelector("img") ?? images[0])?.alt.trim();
-  if (uploadedName && /\.(?:png|jpe?g|webp)$/i.test(uploadedName) && uploadedName.toLowerCase() !== fileName.toLowerCase()) {
+  if (inline.length > 1 || images.length > 1 || (!inline.length && !images.length)) return;
+  const image = inline[0]?.querySelector("img") ?? images[0] as HTMLImageElement | undefined;
+  const name = [image?.alt, inline[0]?.getAttribute("aria-label"), inline[0]?.title]
+    .map((value) => value?.trim().replace(/^(?:open|เปิด)\s+/i, ""))
+    .find((value) => value && /\.(?:png|jpe?g|webp)$/i.test(value));
+  return { name };
+}
+
+async function fillAttachedPrompt(composer: HTMLElement, prompt: string, fileName: string, requireName = false) {
+  const existing = comparablePrompt(textOf(composer));
+  if (existing && existing !== comparablePrompt(prompt)) {
+    throw new Error("ภาพปรากฏแล้ว แต่ช่องกรอกมีข้อความอยู่ กรุณาตรวจช่องกรอกก่อนวางพรอมต์");
+  }
+  if (!existing) fillPrompt(composer, prompt);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const live = findComposer();
+    const attached = live && singleAttachment(live);
+    if (live && attached && (attached.name ? attached.name.toLowerCase() === fileName.toLowerCase() : !requireName)
+      && comparablePrompt(textOf(live)) === comparablePrompt(prompt)) return;
+    await pause();
+  }
+  throw new Error("ยืนยันภาพและพรอมต์หลังวางไม่ได้ ภาพอาจแนบอยู่แล้ว ลองรันต่อหรือตรวจช็อตใน Meta AI");
+}
+
+export async function stageExistingAttachment(prompt: string, fileName: string) {
+  const composer = findComposer();
+  if (!composer) throw new Error("เปิดช่องแชต Meta AI หลังจากเลือกไฟล์");
+  const attached = singleAttachment(composer);
+  if (!attached) throw new Error("แนบภาพของช็อตนี้เพียงหนึ่งภาพบน Meta AI ก่อน แล้วกดใช้ภาพที่แนบแล้ว");
+  const uploadedName = attached.name;
+  if (uploadedName && uploadedName.toLowerCase() !== fileName.toLowerCase()) {
     throw new Error(`ภาพที่แนบคือ ${uploadedName} กรุณาเลือก ${fileName} สำหรับช็อตนี้`);
   }
-  fillAttachedPrompt(composer, prompt);
+  await fillAttachedPrompt(composer, prompt, fileName);
 }
 
 export function verifyStagedDraft(prompt: string, fileName: string) {
@@ -209,6 +239,46 @@ export function isComposerReady() {
     [button.getAttribute("aria-label"), button.getAttribute("title"), button.textContent]
       .some((value) => value && /^(?:stop(?: generating| response| generation)?|หยุด(?:สร้างคำตอบ)?)$/i.test(value.trim())));
   return !stop && !findUploadDialog();
+}
+
+function chatImageMessages() {
+  const composer = findComposer();
+  const main = composer?.closest<HTMLElement>("main, [role=main]");
+  if (!main || !composer) return { main, messages: [] };
+  const scope = findScope(composer);
+  const messages = buttons(main).flatMap((button) => {
+    if (scope.contains(button)) return [];
+    const pattern = /^(?:open|เปิด)\s+(.+\.(?:png|jpe?g|webp))$/i;
+    const name = [button.getAttribute("aria-label"), button.getAttribute("title"), button.textContent]
+      .map((value) => value?.trim().match(pattern)?.[1]).find(Boolean);
+    return name ? [{ button, name: name.toLowerCase() }] : [];
+  });
+  return { main, messages };
+}
+
+export function nextVideoOccurrence(fileName: string) {
+  return 1 + chatImageMessages().messages.filter((item) => item.name === fileName.toLowerCase()).length;
+}
+
+export function inspectVideoResult(fileName: string, occurrence: number) {
+  const chatPath = metaChatPath(location.href);
+  const { main, messages } = chatImageMessages();
+  const matching = messages.filter((item) => item.name === fileName.toLowerCase());
+  const expected = occurrence > 0 ? matching[occurrence - 1] : matching.at(-1);
+  const matched = !!chatPath && !!expected && messages.at(-1) === expected;
+  if (!matched || !expected || !main) return { matched, ready: false, chatPath };
+
+  const resultControls = buttons(main).filter((button) =>
+    (expected.button.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    && !button.matches(':disabled, [aria-disabled="true"]'));
+  const matches = (button: HTMLElement, pattern: RegExp) =>
+    [button.getAttribute("aria-label"), button.getAttribute("title"), button.textContent]
+      .some((value) => value && pattern.test(value.trim()));
+  const view = resultControls.find((button) => matches(button, /^(?:view video|ดูวิดีโอ)$/i));
+  const ready = !!view && resultControls.some((button) =>
+    (view.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    && matches(button, /^(?:download(?: video)?|ดาวน์โหลด(?:วิดีโอ)?)$/i)) && isComposerReady();
+  return { matched, ready, chatPath };
 }
 
 function attachmentKeys(composer: HTMLElement) {
@@ -286,16 +356,20 @@ export async function stageComposer(file: File, prompt: string) {
   const composer = findComposer();
   if (!composer) throw new Error("ไม่พบช่องกรอกของ Meta AI ลองเปิดแชตใหม่หรือหน้าสร้างวิดีโอ");
   const scope = findScope(composer);
-  if (normalize(textOf(composer)) || attachments(scope).size || inputs(scope).some((input) => input.files?.length)) {
+  const existing = attachments(scope, file.name);
+  if (existing.size && singleAttachment(composer)?.name?.toLowerCase() === file.name.toLowerCase()) {
+    await fillAttachedPrompt(composer, prompt, file.name, true);
+    return;
+  }
+  if (normalize(textOf(composer)) || existing.size || inputs(scope).some((input) => input.files?.length)) {
     throw new Error("ช่องกรอก Meta AI มีข้อความหรือภาพอยู่แล้ว กรุณาใช้ช่องที่ว่างก่อนวางช็อต");
   }
 
-  const existing = attachments(scope, file.name);
   await attachImage(composer, scope, file);
   for (let attempt = 0; attempt < 100; attempt++) {
     const liveComposer = findComposer();
     if (liveComposer && Array.from(attachments(findScope(liveComposer), file.name)).some((element) => !existing.has(element))) {
-      fillAttachedPrompt(liveComposer, prompt);
+      await fillAttachedPrompt(liveComposer, prompt, file.name);
       return;
     }
     await pause();

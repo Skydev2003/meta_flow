@@ -17,6 +17,7 @@ interface QueueState {
   drafts: Record<string, string>;
   startRun: (autoSend?: boolean) => Promise<void>;
   pauseRun: () => void;
+  restartRun: () => Promise<boolean>;
   syncBackground: () => Promise<void>;
   editPrompt: (id: string, prompt: string) => void;
   notice?: Notice;
@@ -48,7 +49,7 @@ function editedPrompt(oldPrompt: string, value: string) {
 
 export const useQueue = create<QueueState>((set, get) => {
   function display(episode?: Episode) {
-    const next = episode?.shots.find((shot) => shot.status === "staged")
+    const next = episode?.shots.find((shot) => shot.status === "generating" || shot.status === "staged")
       ?? episode?.shots.find((shot) => shot.status === "pending") ?? episode?.shots[0];
     set({ episode, selectedId: next?.id });
   }
@@ -116,7 +117,10 @@ export const useQueue = create<QueueState>((set, get) => {
       const { episode } = get();
       const shot = episode?.shots.find((item) => item.id === (id ?? get().selectedId) && item.status === "staged");
       if (!episode || !shot) throw new Error("ไม่พบช็อตที่กำลังรอส่ง");
-      await changeShot(episode, shot, { status: "sent", receipt: undefined }, `บันทึกว่า ${shot.name} ส่งแล้ว`);
+      const tracked = chromeHost?.storage ? {
+        status: "generating" as const, resultTabId: shot.receipt?.tabId, resultOccurrence: shot.receipt?.resultOccurrence,
+      } : { status: "sent" as const };
+      await changeShot(episode, shot, { ...tracked, receipt: undefined }, `บันทึกว่า ${shot.name} ส่งแล้ว`);
     });
   }
 
@@ -131,7 +135,13 @@ export const useQueue = create<QueueState>((set, get) => {
       if (!chromeHost?.storage) return;
       const job = await loadQueueJob();
       const episode = await loadEpisode();
-      if (!job || job.episodeId !== episode?.id) return;
+      if (!job || job.episodeId !== episode?.id) {
+        if (episode && episode.id !== get().episode?.id) {
+          display(episode);
+          set({ running: false, paused: false, autoSend: false, notice: undefined });
+        }
+        return;
+      }
       const running = job.status === "running" || job.status === "pausing";
       const selectedId = episode.shots.some((shot) => shot.id === get().selectedId) ? get().selectedId : job.shotId ?? episode.shots[0]?.id;
       set({
@@ -146,10 +156,21 @@ export const useQueue = create<QueueState>((set, get) => {
         void queueCommand({ type: "meta-flow-pause-queue" }).then(get().syncBackground).catch(reportError);
       } else set({ paused: true });
     },
+    restartRun: async () => run(async () => {
+      const episode = get().episode;
+      if (!episode || get().running) throw new Error("พักคิวก่อนเริ่มตอนใหม่");
+      await queueCommand({ type: "meta-flow-restart-episode", revision: episode.revision });
+      display(await loadEpisode());
+      set({
+        running: false, paused: false, autoSend: false,
+        notice: { message: "คิวพร้อมเริ่มจากช็อตแรก กด New chat ในแท็บ Meta AI เดิม แล้วกดรัน" },
+      });
+    }, true),
     startRun: async (autoSend = false) => {
       if (get().busy || get().running) return;
       if (chromeHost?.storage) {
-        await run(async () => {
+        let revision: string | undefined;
+        const saved = await run(async () => {
           const { episode, drafts } = get();
           if (!episode) throw new Error("ไม่พบคิว");
           const pendingEdits = episode.shots.filter((shot) => shot.status === "pending" && drafts[shot.id] !== undefined);
@@ -160,9 +181,13 @@ export const useQueue = create<QueueState>((set, get) => {
             await update({ ...episode, shots }, "บันทึกพรอมต์ก่อนเริ่มคิว");
             pendingEdits.forEach((shot) => forgetDraft(shot.id));
           }
-          await queueCommand({ type: "meta-flow-start-queue", autoSend });
-          await get().syncBackground();
+          revision = get().episode?.revision;
         });
+        if (!saved || !revision) return;
+        await run(async () => {
+          await queueCommand({ type: "meta-flow-start-queue", autoSend, revision });
+          await get().syncBackground();
+        }, true);
         return;
       }
       const staged = get().episode?.shots.find((shot) => shot.status === "staged");
@@ -227,6 +252,7 @@ export const useQueue = create<QueueState>((set, get) => {
           if (!prior) return shot;
           const preservePrompt = prior.source === "custom" || (shot.source === "default" && prior.source === "plan");
           return { ...shot, status: prior.status, receipt: prior.receipt, time: shot.time ?? prior.time,
+            resultTabId: prior.resultTabId, resultPath: prior.resultPath, resultOccurrence: prior.resultOccurrence,
             ...(preservePrompt ? { prompt: prior.prompt, source: prior.source } : {}) };
         });
       }
@@ -278,7 +304,7 @@ export const useQueue = create<QueueState>((set, get) => {
     reopen: async (prompt) => { await run(async () => {
       const { episode, shot } = selected(get());
       const changes = editedPrompt(shot.prompt, prompt);
-      await changeShot(episode, shot, { ...changes, status: "pending", receipt: undefined }, "บันทึกพรอมต์และนำช็อตกลับเข้าคิวแล้ว");
+      await changeShot(episode, shot, { ...changes, status: "pending", receipt: undefined, resultOccurrence: undefined }, "บันทึกพรอมต์และนำช็อตกลับเข้าคิวแล้ว");
       forgetDraft(shot.id);
     }); },
   };

@@ -1,4 +1,4 @@
-import { isComposerReady, stageComposer, stageExistingAttachment, verifyStagedDraft, watchSubmission } from "./meta-composer";
+import { inspectVideoResult, isComposerReady, nextVideoOccurrence, stageComposer, stageExistingAttachment, verifyStagedDraft, watchSubmission } from "./meta-composer";
 import { extensionApi, isMetaUrl, maxImageBytes, type StageRequest } from "./protocol";
 
 async function stage(request: StageRequest) {
@@ -17,6 +17,10 @@ let watched: { token: string; submission: ReturnType<typeof watchSubmission> } |
 const runtime = extensionApi?.runtime;
 runtime?.onMessage.addListener((request, sender, respond) => {
   if (sender.id !== runtime?.id || !isMetaUrl(location.href)) return;
+  if (request.type === "meta-flow-video") {
+    respond({ ok: true, ...inspectVideoResult(request.fileName, request.occurrence) });
+    return;
+  }
   if (request.type === "meta-flow-ready") {
     respond({ ok: true, ready: isComposerReady() });
     return;
@@ -41,14 +45,15 @@ runtime?.onMessage.addListener((request, sender, respond) => {
   const action = request.type === "meta-flow-stage" ? stage(request) : Promise.resolve().then(() => {
     if (!request.prompt.trim()) throw new Error("กรอกพรอมต์ก่อน");
     if (request.type === "meta-flow-reconnect") verifyStagedDraft(request.prompt, request.fileName);
-    else stageExistingAttachment(request.prompt, request.fileName);
+    else return stageExistingAttachment(request.prompt, request.fileName);
   });
   void action.then(
     () => {
       watched?.submission.dispose();
       watched = submission ? { token: crypto.randomUUID(), submission } : undefined;
       submission?.arm();
-      respond({ ok: true, token: watched?.token });
+      const fileName = request.type === "meta-flow-stage" ? request.image.name : request.fileName;
+      respond({ ok: true, token: watched?.token, resultOccurrence: nextVideoOccurrence(fileName) });
     },
     (error: unknown) => {
       submission?.dispose();

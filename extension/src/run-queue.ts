@@ -9,6 +9,8 @@ interface QueueRun {
   submit?: (receipt: StageReceipt) => Promise<StageProgress>;
   reconnect?: (shot: Shot, tabId?: number) => Promise<StageReceipt>;
   markSent: (shotId: string) => Promise<void>;
+  result?: (shot: Shot, tabId?: number) => Promise<"waiting" | "ready">;
+  markReady?: (shotId: string) => Promise<void>;
   isPaused: () => boolean;
   wait: () => Promise<void>;
 }
@@ -17,6 +19,22 @@ export async function runQueue(queue: QueueRun) {
   let tabId = queue.tabId;
   while (!queue.isPaused()) {
     const shots = queue.current()?.shots ?? [];
+    const generating = shots.find((shot) => shot.status === "generating");
+    if (generating) {
+      if (!queue.result || !queue.markReady) throw new Error("คลิปก่อนหน้ายังรอผล กรุณาเปิดคิวใน Chrome เพื่อรอต่อ");
+      const deadline = Date.now() + 20 * 60_000;
+      while (!queue.isPaused()) {
+        if (Date.now() >= deadline) throw new Error("รอผลวิดีโอเกิน 20 นาที คิวหยุดไว้ที่ช็อตเดิม");
+        const result = await queue.result(generating, tabId);
+        if (queue.isPaused()) return;
+        if (result === "ready") {
+          await queue.markReady(generating.id);
+          break;
+        }
+        await queue.wait();
+      }
+      continue;
+    }
     const staged = shots.find((shot) => shot.status === "staged");
     const shot = staged ?? shots.find((shot) => shot.status === "pending");
     if (!shot) return;

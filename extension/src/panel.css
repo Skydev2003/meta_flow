@@ -137,6 +137,8 @@
 .run-desk .secondary:hover:not(:disabled) { background: #424c81; }
 .run-desk .run-controls p { color: #d1d9f8; }
 .run-desk :focus-visible { outline-color: #b1c2ff; }
+.restart-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid #59658f; }
+.restart-box > p { margin: 0 0 9px; color: #dce4ff; font-size: 13px; }
 .queue { padding: 10px 0 0; }
 .queue-head { margin-bottom: 9px; }
 .shot-strip { display: flex; gap: 6px; overflow-x: auto; padding: 3px 3px 9px; scrollbar-color: #aebad9 transparent; }
@@ -164,3 +166,7 @@
   .brand { margin-top: 1px; }
   .top-actions .secondary, .top-actions .quiet { padding-inline: 6px; }
 }
+.status-pill.generating { color: #303e8f; background: #e4e9ff; }
+.status-pill.ready { color: #205d4c; background: #e4f4eb; }
+.strip-dot.generating { background: #5a6ccc; }
+.strip-dot.ready { background: #268368; }

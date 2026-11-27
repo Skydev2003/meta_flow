@@ -2,7 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyMotionPlan, editDialogue, getDialogue, importEpisode } from "../src/episode.ts";
+import { applyMotionPlan, editDialogue, getDialogue, importEpisode, restartEpisode, type Episode } from "../src/episode.ts";
 
 function file(name: string, contents: BlobPart = "data", folder = "ep-01-frames") {
   const asset = new File([contents], name);
@@ -69,4 +69,27 @@ test("imports the supplied production folder and matches the companion plan", { 
   assert.ok(result.shots.every((shot) => shot.stillPrompt && shot.scene && shot.time && shot.source === "readme"));
   assert.match(result.shots[4].prompt, /shot-05\.png/);
   assert.deepEqual(result.shots.filter((shot) => getDialogue(shot.prompt)).map((shot) => shot.name), ["shot-04.png", "shot-06.png", "shot-07.png", "shot-08.png"]);
+});
+
+test("restarting an episode preserves images and edited prompts but clears submission tracking", () => {
+  const original: Episode = {
+    id: "old-run", revision: "old-revision", folder: "ep-01-frames", title: "Episode 1",
+    shots: [
+      { id: "still-1", name: "shot-01.png", title: "Opening", scene: "Bedroom", prompt: "Edited dialogue", source: "custom",
+        status: "ready", resultTabId: 5, resultPath: "/prompt/old", resultOccurrence: 2 },
+      { id: "still-2", name: "shot-02.png", title: "Next shot", prompt: "Second line", source: "readme",
+        status: "staged", receipt: { tabId: 5, token: "old" } },
+    ],
+  };
+
+  const next = restartEpisode(original);
+  assert.notEqual(next.id, original.id);
+  assert.notEqual(next.revision, original.revision);
+  assert.equal(next.freshChat, true);
+  assert.equal(next.folder, original.folder);
+  assert.deepEqual(next.shots, [
+    { id: "still-1", name: "shot-01.png", title: "Opening", scene: "Bedroom", prompt: "Edited dialogue", source: "custom", status: "pending" },
+    { id: "still-2", name: "shot-02.png", title: "Next shot", prompt: "Second line", source: "readme", status: "pending" },
+  ]);
+  assert.equal(original.shots[0].status, "ready");
 });

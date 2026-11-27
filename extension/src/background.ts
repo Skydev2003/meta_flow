@@ -1,8 +1,9 @@
 import { chromeHost as host, jobAlarm, jobKey, loadQueueJob, type QueueJob } from "./background-api";
-import type { Episode, Shot } from "./episode";
-import { canPrepareOnMeta, getStageProgress, pickMetaTab, reconnectStagedOnMeta, stageOnMeta, submitStagedOnMeta } from "./meta-client";
-import { extensionApi } from "./protocol";
+import { hasRunnableShots, restartEpisode, type Episode, type Shot } from "./episode";
+import { canPrepareOnMeta, getStageProgress, getVideoResult, pickMetaTab, reconnectStagedOnMeta, stageOnMeta, submitStagedOnMeta } from "./meta-client";
+import { extensionApi, isMetaHome, isMetaUrl, metaChatPath } from "./protocol";
 import { runQueue } from "./run-queue";
+import { openNativeOverlay } from "./native-overlay";
 import { loadEpisode, loadImage, saveEpisode } from "./storage";
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "ตัวรันคิวทำงานไม่สำเร็จ";
@@ -33,9 +34,17 @@ function updateShot(episodeId: string, shotId: string, changes: Partial<Shot>) {
 async function execute(job: QueueJob) {
   let previousDiscardable: boolean | undefined;
   try {
-    let episode: Episode | undefined = await loadEpisode();
-    if (episode?.id !== job.episodeId) throw new Error("โครงการนี้ถูกเปลี่ยน กรุณาเริ่มคิวอีกครั้ง");
-    const tab = await extensionApi?.tabs.get(job.tabId);
+    const loaded = await loadEpisode();
+    if (loaded?.id !== job.episodeId) throw new Error("โครงการนี้ถูกเปลี่ยน กรุณาเริ่มคิวอีกครั้ง");
+    let episode: Episode = loaded;
+    async function checkChat() {
+      const tab = await extensionApi?.tabs.get(job.tabId);
+      if (!isMetaUrl(tab?.url) || (job.chatPath && metaChatPath(tab?.url) !== job.chatPath)) {
+        throw new Error("คิวนี้ผูกกับแชตเดิม กรุณากลับไปที่แชตนั้นในแท็บเดิมแล้วรันต่อ");
+      }
+      return tab;
+    }
+    const tab = await checkChat();
     previousDiscardable = tab?.autoDiscardable;
     if (previousDiscardable) await extensionApi?.tabs.update(job.tabId, { autoDiscardable: false });
 
@@ -45,11 +54,20 @@ async function execute(job: QueueJob) {
       await saveJob(job);
     }
 
+    const lastExisting = episode.shots.findLast((shot) => ["sent", "generating", "ready", "done"].includes(shot.status));
+    if (lastExisting?.status === "sent" && !episode.shots.some((shot) => shot.status === "generating")) {
+      episode = await updateShot(job.episodeId, lastExisting.id, {
+        status: "generating", resultTabId: job.tabId, resultPath: job.chatPath, resultOccurrence: 0,
+      });
+      await publish(`ตรวจวิดีโอของ ${lastExisting.name} ที่ส่งไว้ก่อนอัปเดต`, lastExisting.id);
+    }
+
     await runQueue({
       tabId: job.tabId,
       current: () => episode,
       isPaused: () => job.status !== "running",
       prepare: async (shot) => {
+        await checkChat();
         if (job.autoSend && !await canPrepareOnMeta(job.tabId)) {
           await publish(`รอ Meta AI พร้อมก่อนวาง ${shot.name}`, shot.id);
           const deadline = Date.now() + 600_000;
@@ -60,6 +78,7 @@ async function execute(job: QueueJob) {
           } while (!await canPrepareOnMeta(job.tabId));
         }
         if (job.status !== "running") throw new Error("พักคิวแล้ว");
+        await checkChat();
         const image = await loadImage(shot.id);
         if (!image) throw new Error(`ไม่พบ ${shot.name} ในเครื่อง กรุณานำเข้าโฟลเดอร์อีกครั้ง`);
         await publish(`กำลังวาง ${shot.name}`, shot.id);
@@ -71,6 +90,7 @@ async function execute(job: QueueJob) {
       progress: getStageProgress,
       submit: job.autoSend ? async (receipt) => {
         if (job.status !== "running") return "waiting";
+        await checkChat();
         const staged = episode?.shots.find((shot) => shot.receipt?.token === receipt.token && shot.status === "staged");
         if (!staged) return "lost";
         if (job.attemptedShotId !== staged.id) {
@@ -83,6 +103,7 @@ async function execute(job: QueueJob) {
         return submitStagedOnMeta(receipt, true);
       } : undefined,
       reconnect: async (shot) => {
+        await checkChat();
         if (job.attemptedShotId === shot.id) throw new Error("คิวยืนยันการส่งครั้งก่อนแล้วไม่ได้ กรุณาตรวจใน Meta AI ก่อนส่งช็อตนี้อีกครั้ง");
         const receipt = await reconnectStagedOnMeta(shot.prompt, shot.name, job.tabId);
         episode = await updateShot(job.episodeId, shot.id, { receipt });
@@ -90,14 +111,39 @@ async function execute(job: QueueJob) {
         return receipt;
       },
       markSent: async (shotId) => {
-        episode = await updateShot(job.episodeId, shotId, { status: "sent", receipt: undefined });
+        const shot = episode.shots.find((item) => item.id === shotId);
+        episode = await updateShot(job.episodeId, shotId, {
+          status: "generating", receipt: undefined, resultTabId: job.tabId,
+          resultPath: job.chatPath, resultOccurrence: shot?.receipt?.resultOccurrence ?? 0,
+        });
         job.attemptedShotId = undefined;
-        await publish("ส่งช็อตแล้ว", shotId);
+        await publish(`รอวิดีโอของ ${shot?.name ?? "ช็อตนี้"}`, shotId);
+      },
+      result: async (shot) => {
+        if (job.shotId !== shot.id || !job.message.startsWith("รอวิดีโอ")) {
+          await publish(`รอวิดีโอของ ${shot.name}`, shot.id);
+        }
+        if (shot.resultTabId !== undefined && job.tabId !== shot.resultTabId) throw new Error("วิดีโอช็อตนี้อยู่ในแท็บอื่น คิวหยุดรอที่ช็อตเดิม");
+        await checkChat();
+        const result = await getVideoResult(job.tabId, shot.name, shot.resultOccurrence ?? 0);
+        if (result.matched && result.chatPath) {
+          if (job.chatPath && result.chatPath !== job.chatPath) throw new Error("แชต Meta AI เปลี่ยนไป คิวหยุดไว้ที่ช็อตเดิม");
+          if (!job.chatPath) {
+            job.chatPath = result.chatPath;
+            episode = await updateShot(job.episodeId, shot.id, { resultPath: job.chatPath });
+            await saveJob(job);
+          }
+        }
+        return result.ready && result.matched && result.chatPath === job.chatPath ? "ready" : "waiting";
+      },
+      markReady: async (shotId) => {
+        episode = await updateShot(job.episodeId, shotId, { status: "ready", resultPath: job.chatPath });
+        await publish("ยืนยันผลวิดีโอแล้ว", shotId);
       },
       wait: () => new Promise((resolve) => setTimeout(resolve, 750)),
     });
     job.status = job.status === "pausing" ? "paused" : "completed";
-    job.message = job.status === "paused" ? "พักคิวแล้ว" : "ส่งคิวครบแล้ว เปิดช็อตเพื่อตรวจผลได้";
+    job.message = job.status === "paused" ? "พักคิวแล้ว" : "ยืนยันผลวิดีโอครบตามคิวที่รันแล้ว";
   } catch (error) {
     job.status = job.status === "pausing" ? "paused" : "error";
     job.message = job.status === "paused" ? "พักคิวแล้ว" : messageOf(error);
@@ -130,7 +176,12 @@ alarms?.onAlarm.addListener((alarm) => {
 
 const runtime = host?.runtime;
 runtime?.onMessage.addListener((command, sender, respond) => {
-  if (sender.id !== runtime?.id || (command.type !== "meta-flow-start-queue" && command.type !== "meta-flow-pause-queue")) return;
+  if (sender.id !== runtime?.id || sender.tab) return;
+  if (command.type === "meta-flow-open-overlay") {
+    void openNativeOverlay(command.tabId).then(() => respond({ ok: true }), (error) => respond({ ok: false, message: messageOf(error) }));
+    return true;
+  }
+  if (!["meta-flow-start-queue", "meta-flow-pause-queue", "meta-flow-restart-episode"].includes(command.type)) return;
   void navigator.locks.request("meta-flow-background-control", async () => {
     if (command.type === "meta-flow-pause-queue") {
       const job = active ?? await loadQueueJob();
@@ -140,16 +191,36 @@ runtime?.onMessage.addListener((command, sender, respond) => {
         await saveJob(job);
         if (!active) await alarms?.clear(jobAlarm);
       }
+    } else if (command.type === "meta-flow-restart-episode") {
+      const job = active ?? await loadQueueJob();
+      if (active || job?.status === "running" || job?.status === "pausing") throw new Error("พักคิวให้เรียบร้อยก่อนเริ่มตอนใหม่");
+      await navigator.locks.request("meta-flow-queue", async () => {
+        const episode = await loadEpisode();
+        if (!episode || episode.revision !== command.revision) throw new Error("คิวเพิ่งถูกอัปเดต กรุณาตรวจช็อตแล้วลองอีกครั้ง");
+        await saveEpisode(restartEpisode(episode), undefined, episode);
+      });
+      await storage?.remove(jobKey);
     } else {
       const previous = await loadQueueJob();
       if (active || previous?.status === "running") throw new Error("มีคิวกำลังรันอยู่");
       const episode = await loadEpisode();
-      if (!episode?.shots.some((shot) => shot.status === "pending" || shot.status === "staged")) throw new Error("ไม่มีช็อตที่รอรัน");
+      if (!episode || !hasRunnableShots(episode.shots)) throw new Error("ไม่มีช็อตที่รอรัน");
+      if (command.revision && episode.revision !== command.revision) throw new Error("คิวเพิ่งถูกอัปเดต กรุณาตรวจช็อตแล้วลองอีกครั้ง");
       const staged = episode.shots.find((shot) => shot.status === "staged");
+      const generating = episode.shots.find((shot) => shot.status === "generating");
+      const previousPath = previous?.episodeId === episode.id ? previous.chatPath : undefined;
+      const savedResult = episode.shots.findLast((shot) => shot.resultPath && ["ready", "done"].includes(shot.status));
+      const previousTab = previous?.episodeId === episode.id ? previous.tabId : undefined;
+      const tabId = generating?.resultTabId ?? staged?.receipt?.tabId ?? previousTab ?? savedResult?.resultTabId ?? await pickMetaTab();
+      const tab = await extensionApi?.tabs.get(tabId);
+      if (episode.freshChat && episode.shots.every((shot) => shot.status === "pending") && !isMetaHome(tab?.url)) {
+        throw new Error("กด New chat ในแท็บ Meta AI เดิม แล้วจึงเริ่มรันจากช็อตแรก");
+      }
       const job: QueueJob = {
         id: crypto.randomUUID(),
         episodeId: episode.id,
-        tabId: staged?.receipt?.tabId ?? await pickMetaTab(),
+        tabId,
+        chatPath: generating?.resultPath ?? previousPath ?? savedResult?.resultPath ?? metaChatPath(tab?.url),
         autoSend: command.autoSend,
         status: "running",
         message: "กำลังเตรียมคิว",
