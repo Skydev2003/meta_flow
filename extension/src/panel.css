@@ -1,10 +1,18 @@
+@font-face {
+  font-family: "Noto Sans Thai";
+  src: url("/NotoSansThai.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 .meta-flow {
-  --base: #f4f6fc;
+  --base: #f1f6ff;
   --surface: #fff;
   --ink: #18233f;
   --muted: #566481;
   --line: #dfe5f2;
-  --accent: #334bc4;
+  --accent: #1955bf;
   --selected: #ecf0ff;
   --error: #8e3427;
   background: var(--base);
@@ -120,7 +128,7 @@
   border-radius: 14px;
   padding: 14px 16px;
   color: #f5f7ff;
-  background: #242b58;
+  background: linear-gradient(122deg, #142b50, #123b78);
 }
 .run-summary { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .run-summary strong { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
@@ -137,6 +145,10 @@
 .run-desk .secondary:hover:not(:disabled) { background: #424c81; }
 .run-desk .run-controls p { color: #d1d9f8; }
 .run-desk :focus-visible { outline-color: #b1c2ff; }
+.run-desk .run-hint { color: #cadcf9; font-size: 12px; margin-top: 10px; }
+.run-options { margin-top: 10px; }
+.run-options summary { cursor: pointer; font-size: 12px; color: #d7e5ff; }
+.run-options .run-controls { margin-top: 7px; }
 .restart-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid #59658f; }
 .restart-box > p { margin: 0 0 9px; color: #dce4ff; font-size: 13px; }
 .queue { padding: 10px 0 0; }
@@ -170,3 +182,9 @@
 .status-pill.ready { color: #205d4c; background: #e4f4eb; }
 .strip-dot.generating { background: #5a6ccc; }
 .strip-dot.ready { background: #268368; }
+
+.browser-status { padding: 12px; }
+.browser-status h1 { font-size: 16px; }
+.browser-status .browser-count { margin-top: 10px; color: #cadcf9; }
+.browser-count strong { margin-inline-end: 4px; font-size: 25px; color: #fff; font-variant-numeric: tabular-nums; }
+.browser-status .browser-status-message { min-height: 32px; margin: 5px 0 9px; color: #d7e5ff; font-size: 12px; overflow-wrap: anywhere; }

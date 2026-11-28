@@ -1,15 +1,17 @@
-import { chromeHost as host, jobAlarm, jobKey, loadQueueJob, type QueueJob } from "./background-api";
+import { chromeHost as host, jobAlarm, jobKey, loadQueueJob, statusPage, type QueueJob } from "./background-api";
 import { hasRunnableShots, restartEpisode, type Episode, type Shot } from "./episode";
 import { canPrepareOnMeta, getStageProgress, getVideoResult, pickMetaTab, reconnectStagedOnMeta, stageOnMeta, submitStagedOnMeta } from "./meta-client";
-import { extensionApi, isMetaHome, isMetaUrl, metaChatPath } from "./protocol";
+import { extensionApi, findOpenQueueChat, isMetaHome, isMetaUrl, metaChatPath } from "./protocol";
 import { runQueue } from "./run-queue";
-import { openNativeOverlay } from "./native-overlay";
+import { openOverlay, overlaySnapshot, type QueueControl } from "./native-overlay";
+import { keepQueueTabActive } from "./queue-tab";
 import { loadEpisode, loadImage, saveEpisode } from "./storage";
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "ตัวรันคิวทำงานไม่สำเร็จ";
 const storage = host?.storage?.session;
 const alarms = host?.alarms;
 let active: QueueJob | undefined;
+let tabControl: { tabId: number; session: ReturnType<typeof keepQueueTabActive> } | undefined;
 
 async function saveJob(job: QueueJob) {
   await storage?.set({ [jobKey]: job });
@@ -33,14 +35,24 @@ function updateShot(episodeId: string, shotId: string, changes: Partial<Shot>) {
 
 async function execute(job: QueueJob) {
   let previousDiscardable: boolean | undefined;
+  const verifyChat = async () => {
+    const tab = await extensionApi?.tabs.get(job.tabId);
+    if (!tab || !isMetaUrl(tab.url) || (job.chatPath && metaChatPath(tab.url) !== job.chatPath)) {
+      throw new Error("คิวนี้ผูกกับแชตเดิม กรุณากลับไปที่แชตนั้นในแท็บเดิมแล้วรันต่อ");
+    }
+    return tab;
+  };
+  const tabSession = keepQueueTabActive(host?.debugger, job.tabId, verifyChat);
+  tabControl = { tabId: job.tabId, session: tabSession };
   try {
     const loaded = await loadEpisode();
     if (loaded?.id !== job.episodeId) throw new Error("โครงการนี้ถูกเปลี่ยน กรุณาเริ่มคิวอีกครั้ง");
     let episode: Episode = loaded;
     async function checkChat() {
-      const tab = await extensionApi?.tabs.get(job.tabId);
-      if (!isMetaUrl(tab?.url) || (job.chatPath && metaChatPath(tab?.url) !== job.chatPath)) {
-        throw new Error("คิวนี้ผูกกับแชตเดิม กรุณากลับไปที่แชตนั้นในแท็บเดิมแล้วรันต่อ");
+      const tab = await verifyChat();
+      if (job.autoSend && job.status === "running" && tab.windowId !== undefined
+        && (await host?.windows?.get(tab.windowId))?.state === "minimized") {
+        await tabSession.ensure();
       }
       return tab;
     }
@@ -75,6 +87,7 @@ async function execute(job: QueueJob) {
             if (job.status !== "running") throw new Error("พักคิวแล้ว");
             if (Date.now() >= deadline) throw new Error("Meta AI ใช้เวลาตอบเกิน 10 นาที ตรวจผลก่อนรันต่อ");
             await new Promise((resolve) => setTimeout(resolve, 1250));
+            await checkChat();
           } while (!await canPrepareOnMeta(job.tabId));
         }
         if (job.status !== "running") throw new Error("พักคิวแล้ว");
@@ -149,6 +162,8 @@ async function execute(job: QueueJob) {
     job.message = job.status === "paused" ? "พักคิวแล้ว" : messageOf(error);
   } finally {
     try {
+      await tabSession.close();
+      tabControl = undefined;
       if (previousDiscardable) await extensionApi?.tabs.update(job.tabId, { autoDiscardable: true }).catch(() => {});
       await saveJob(job);
       await alarms?.clear(jobAlarm);
@@ -175,22 +190,96 @@ alarms?.onAlarm.addListener((alarm) => {
 });
 
 const runtime = host?.runtime;
+async function pauseQueue(expectedId?: string) {
+  const job = active ?? await loadQueueJob();
+  if (job?.status !== "running" || (expectedId !== undefined && job.id !== expectedId)) return;
+  job.status = active ? "pausing" : "paused";
+  job.message = active ? "กำลังพักคิว" : "พักคิวแล้ว";
+  await saveJob(job);
+  if (!active) await alarms?.clear(jobAlarm);
+}
+
+async function startQueue(autoSend: boolean, revision?: string, episodeId?: string) {
+  const previous = await loadQueueJob();
+  if (active || previous?.status === "running") throw new Error("มีคิวกำลังรันอยู่");
+  const episode = await loadEpisode();
+  if (!episode || (episodeId !== undefined && episodeId !== episode.id) || !hasRunnableShots(episode.shots)) throw new Error("ไม่มีช็อตที่รอรัน");
+  if (revision && episode.revision !== revision) throw new Error("คิวเพิ่งถูกอัปเดต กรุณาตรวจช็อตแล้วลองอีกครั้ง");
+  const staged = episode.shots.find((shot) => shot.status === "staged");
+  if (autoSend && staged && previous?.episodeId !== episode.id
+    && (!staged.receipt || await getStageProgress(staged.receipt) !== "waiting")) {
+    throw new Error("มีช็อตรอส่งก่อน Chrome ปิด กรุณาตรวจแชตเดิมหรือใช้โหมดตรวจทีละช็อตเพื่อป้องกันการส่งซ้ำ");
+  }
+  const generating = episode.shots.find((shot) => shot.status === "generating");
+  const previousPath = previous?.episodeId === episode.id ? previous.chatPath : undefined;
+  const savedResult = episode.shots.findLast((shot) => shot.resultPath && ["ready", "done"].includes(shot.status));
+  const previousTab = previous?.episodeId === episode.id ? previous.tabId : undefined;
+  const chatPath = generating?.resultPath ?? previousPath ?? savedResult?.resultPath;
+  const originalId = generating?.resultTabId ?? staged?.receipt?.tabId ?? previousTab ?? savedResult?.resultTabId;
+  const original = originalId === undefined ? undefined : await extensionApi?.tabs.get(originalId).catch(() => undefined);
+  let tabId = originalId ?? await pickMetaTab();
+  let tab = originalId === undefined ? await extensionApi?.tabs.get(tabId) : original;
+  if (!isMetaUrl(tab?.url) || (chatPath && metaChatPath(tab?.url) !== chatPath)) {
+    if (!chatPath || staged) throw new Error("เปิดแชตเดิมแล้วตรวจช็อตค้างในแถบข้างก่อนรันต่อ");
+    const open = await extensionApi?.tabs.query({ url: ["https://meta.ai/*", "https://www.meta.ai/*"] });
+    const match = findOpenQueueChat(open ?? [], chatPath);
+    if (match?.id === undefined) throw new Error("เปิดแชต Meta AI เดิมจากประวัติก่อนกดทำต่อ");
+    tabId = match.id;
+    tab = match;
+  }
+  if (generating && generating.resultTabId !== tabId) {
+    await updateShot(episode.id, generating.id, { resultTabId: tabId, resultPath: chatPath });
+  }
+  if (episode.freshChat && episode.shots.every((shot) => shot.status === "pending") && !isMetaHome(tab?.url)) {
+    throw new Error("กด New chat ในแท็บ Meta AI เดิม แล้วจึงเริ่มรันจากช็อตแรก");
+  }
+  const job: QueueJob = {
+    id: crypto.randomUUID(),
+    episodeId: episode.id,
+    tabId,
+    chatPath: chatPath ?? metaChatPath(tab?.url),
+    autoSend,
+    status: "running",
+    message: "กำลังเตรียมคิว",
+    attemptedShotId: previous?.episodeId === episode.id && staged?.id === previous.attemptedShotId ? previous.attemptedShotId : undefined,
+  };
+  await alarms?.create(jobAlarm, { periodInMinutes: 0.5 });
+  await saveJob(job);
+  launch(job);
+}
+
+const overlayControl: QueueControl = {
+  async enable(jobId) {
+    if (active?.id !== jobId || !active.autoSend || active.status !== "running" || !tabControl) {
+      throw new Error("เริ่มคิวอัตโนมัติจากแถบข้างก่อนคุมแท็บงาน");
+    }
+    await tabControl.session.ensure();
+  },
+  connected(tabId) { return tabControl?.tabId === tabId && tabControl.session.connected; },
+  async pause(jobId) { await navigator.locks.request("meta-flow-background-control", () => pauseQueue(jobId)); },
+  async resume(episodeId, revision) {
+    await navigator.locks.request("meta-flow-background-control", () => startQueue(true, revision, episodeId));
+  },
+};
+
 runtime?.onMessage.addListener((command, sender, respond) => {
-  if (sender.id !== runtime?.id || sender.tab) return;
+  if (!runtime || sender.id !== runtime.id) return;
+  if (command.type === "meta-flow-status-action") {
+    if (sender.url !== runtime.getURL(statusPage) || !["status", "toggleChrome", "pauseQueue", "resumeQueue"].includes(command.action)) return;
+    void overlaySnapshot(command.action, overlayControl)
+      .then((status) => respond({ ok: true, status }), (error) => respond({ ok: false, message: messageOf(error) }));
+    return true;
+  }
+  if (sender.tab) return;
   if (command.type === "meta-flow-open-overlay") {
-    void openNativeOverlay(command.tabId).then(() => respond({ ok: true }), (error) => respond({ ok: false, message: messageOf(error) }));
+    void openOverlay(command.tabId, overlayControl)
+      .then(() => respond({ ok: true }), (error) => respond({ ok: false, message: messageOf(error) }));
     return true;
   }
   if (!["meta-flow-start-queue", "meta-flow-pause-queue", "meta-flow-restart-episode"].includes(command.type)) return;
   void navigator.locks.request("meta-flow-background-control", async () => {
     if (command.type === "meta-flow-pause-queue") {
-      const job = active ?? await loadQueueJob();
-      if (job?.status === "running") {
-        job.status = active ? "pausing" : "paused";
-        job.message = active ? "กำลังพักคิว" : "พักคิวแล้ว";
-        await saveJob(job);
-        if (!active) await alarms?.clear(jobAlarm);
-      }
+      await pauseQueue();
     } else if (command.type === "meta-flow-restart-episode") {
       const job = active ?? await loadQueueJob();
       if (active || job?.status === "running" || job?.status === "pausing") throw new Error("พักคิวให้เรียบร้อยก่อนเริ่มตอนใหม่");
@@ -201,34 +290,7 @@ runtime?.onMessage.addListener((command, sender, respond) => {
       });
       await storage?.remove(jobKey);
     } else {
-      const previous = await loadQueueJob();
-      if (active || previous?.status === "running") throw new Error("มีคิวกำลังรันอยู่");
-      const episode = await loadEpisode();
-      if (!episode || !hasRunnableShots(episode.shots)) throw new Error("ไม่มีช็อตที่รอรัน");
-      if (command.revision && episode.revision !== command.revision) throw new Error("คิวเพิ่งถูกอัปเดต กรุณาตรวจช็อตแล้วลองอีกครั้ง");
-      const staged = episode.shots.find((shot) => shot.status === "staged");
-      const generating = episode.shots.find((shot) => shot.status === "generating");
-      const previousPath = previous?.episodeId === episode.id ? previous.chatPath : undefined;
-      const savedResult = episode.shots.findLast((shot) => shot.resultPath && ["ready", "done"].includes(shot.status));
-      const previousTab = previous?.episodeId === episode.id ? previous.tabId : undefined;
-      const tabId = generating?.resultTabId ?? staged?.receipt?.tabId ?? previousTab ?? savedResult?.resultTabId ?? await pickMetaTab();
-      const tab = await extensionApi?.tabs.get(tabId);
-      if (episode.freshChat && episode.shots.every((shot) => shot.status === "pending") && !isMetaHome(tab?.url)) {
-        throw new Error("กด New chat ในแท็บ Meta AI เดิม แล้วจึงเริ่มรันจากช็อตแรก");
-      }
-      const job: QueueJob = {
-        id: crypto.randomUUID(),
-        episodeId: episode.id,
-        tabId,
-        chatPath: generating?.resultPath ?? previousPath ?? savedResult?.resultPath ?? metaChatPath(tab?.url),
-        autoSend: command.autoSend,
-        status: "running",
-        message: "กำลังเตรียมคิว",
-        attemptedShotId: previous?.episodeId === episode.id && staged?.id === previous.attemptedShotId ? previous.attemptedShotId : undefined,
-      };
-      await alarms?.create(jobAlarm, { periodInMinutes: 0.5 });
-      await saveJob(job);
-      launch(job);
+      await startQueue(command.autoSend, command.revision);
     }
   }).then(() => respond({ ok: true }), (error) => respond({ ok: false, message: messageOf(error) }));
   return true;

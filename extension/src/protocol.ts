@@ -55,3 +55,10 @@ export function metaChatPath(url?: string) {
 export function isMetaHome(url?: string) {
   return !!url && isMetaUrl(url) && new URL(url).pathname === "/";
 }
+
+export function findOpenQueueChat<T extends { id?: number; url?: string; active?: boolean }>(tabs: T[], chatPath: string) {
+  const matches = tabs.filter((tab) => tab.id !== undefined && metaChatPath(tab.url) === chatPath);
+  if (matches.length === 1) return matches[0];
+  const active = matches.filter((tab) => tab.active);
+  return active.length === 1 ? active[0] : undefined;
+}

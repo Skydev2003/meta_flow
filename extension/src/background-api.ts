@@ -1,8 +1,11 @@
 import { extensionApi, isMetaUrl } from "./protocol";
+import type { QueueDebugger } from "./queue-tab";
 
 export const jobKey = "meta-flow-queue-job";
 export const jobAlarm = "meta-flow-queue-wake";
+export const statusPage = "panel.html?status=1";
 const nativeHost = "com.meta_flow.status";
+export type StatusAction = "status" | "toggleChrome" | "pauseQueue" | "resumeQueue";
 
 export interface QueueJob {
   id: string;
@@ -20,7 +23,8 @@ export type QueueCommand =
   | { type: "meta-flow-start-queue"; autoSend: boolean; revision?: string }
   | { type: "meta-flow-pause-queue" }
   | { type: "meta-flow-restart-episode"; revision: string }
-  | { type: "meta-flow-open-overlay"; tabId?: number };
+  | { type: "meta-flow-open-overlay"; tabId?: number }
+  | { type: "meta-flow-status-action"; action: StatusAction };
 
 export interface NativePort {
   postMessage(message: unknown): void;
@@ -29,15 +33,31 @@ export interface NativePort {
   onDisconnect: { addListener(listener: () => void): void };
 }
 
-interface BackgroundReply { ok: boolean; message?: string }
+export interface OverlayStatus {
+  folder: string;
+  status: string;
+  message: string;
+  shot: string;
+  ready: number;
+  shots: string[];
+  minimized: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  hasWorkWindow: boolean;
+}
+
+interface BackgroundReply { ok: boolean; message?: string; status?: OverlayStatus }
 
 interface ChromeHost {
+  debugger?: QueueDebugger;
   runtime: {
     id: string;
+    getURL(path: string): string;
+    getPlatformInfo(): Promise<{ os: string }>;
     connectNative?(name: string): NativePort;
     lastError?: { message?: string };
     sendMessage(message: QueueCommand): Promise<BackgroundReply | undefined>;
-    onMessage: { addListener(listener: (message: QueueCommand, sender: { id?: string; tab?: unknown }, respond: (reply: BackgroundReply) => void) => boolean | void): void };
+    onMessage: { addListener(listener: (message: QueueCommand, sender: { id?: string; tab?: unknown; url?: string }, respond: (reply: BackgroundReply) => void) => boolean | void): void };
   };
   storage?: {
     session: {
@@ -56,6 +76,7 @@ interface ChromeHost {
     onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
   };
   windows?: {
+    create(options: { url: string; type: "popup"; width: number; height: number }): Promise<{ id?: number }>;
     get(windowId: number): Promise<{ type?: string; state?: string }>;
     update(windowId: number, options: { focused?: true; state?: "normal" | "minimized" }): Promise<unknown>;
   };
@@ -71,6 +92,7 @@ export async function loadQueueJob() {
 export async function queueCommand(command: QueueCommand) {
   const reply = await chromeHost?.runtime.sendMessage(command);
   if (!reply?.ok) throw new Error(reply?.message ?? "เชื่อมตัวรันเบื้องหลังไม่ได้ ลองรีโหลด Meta Flow");
+  return reply;
 }
 
 export function watchQueueJob(callback: () => void) {
@@ -122,11 +144,12 @@ export async function getWorkWindow(tabId?: number, sourceTabId?: number) {
   return checkWindow([...ids][0]);
 }
 
-export async function toggleWorkWindow(tabId?: number, sourceTabId?: number) {
+export async function toggleWorkWindow(tabId?: number, sourceTabId?: number, beforeMinimize?: () => Promise<void>) {
   const target = await getWorkWindow(tabId, sourceTabId);
   const windows = chromeHost?.windows;
   if (!windows || !target) throw new Error("หา Chrome ที่มีแท็บงานไม่เจอ เปิดแท็บ Meta AI แล้วกดหน้าต่างลอยจากแถบข้างอีกครั้ง");
   const desired = target.minimized ? "normal" : "minimized";
+  if (desired === "minimized") await beforeMinimize?.();
   if (target.state === "fullscreen") {
     await windows.update(target.id, { state: "normal" });
     await confirmWindowState(target.id, "normal");

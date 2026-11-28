@@ -212,25 +212,31 @@ export function Panel() {
                 {running ? (
                   <button className="secondary" disabled={paused} onClick={pauseRun}>{paused ? "กำลังพักคิว…" : "พักคิว"}</button>
                 ) : (
-                  <>
-                    <button className="primary" disabled={!canRun} onClick={() => void startRun(true)}><Icon name="play" size={16} /> {hasProgress && canRun ? "รันต่ออัตโนมัติ" : "รันและส่งอัตโนมัติ"}</button>
-                    <button className="secondary" disabled={!canRun} onClick={() => void startRun()}>ตรวจทีละช็อต</button>
-                    {chromeHost?.storage && hasProgress &&
-                      <button className="secondary" disabled={busy} aria-expanded={confirmRestart} onClick={() => setConfirmRestart(!confirmRestart)}>เริ่มตอนใหม่</button>}
-                  </>
+                  <button className="primary" disabled={!canRun} onClick={() => void startRun(true)}><Icon name="play" size={16} /> {hasProgress && canRun ? "ทำต่ออัตโนมัติ" : "รันและส่งอัตโนมัติ"}</button>
                 )}
                 {running && !autoSend && <p>รอให้กด Send ใน Meta AI</p>}
               </div>
-              {!running && confirmRestart && hasProgress && (
-                <div className="restart-box">
-                  <p>นำทุกช็อตกลับเข้าคิวจากช็อตแรก โดยเก็บภาพต้นทางและพรอมต์ที่แก้ไว้</p>
+              {running && autoSend && chromeHost?.storage && <p className="run-hint">ใช้ปุ่มย่อ Chrome ในหน้าต่างลอยเพื่อรันเบื้องหลัง</p>}
+              {!running && (canRun || (chromeHost?.storage && hasProgress)) && (
+                <details className="run-options">
+                  <summary>ตัวเลือกคิว</summary>
                   <div className="run-controls">
-                    <button className="primary" disabled={busy} onClick={() => {
-                      void restartRun().then((ok) => { if (ok) setConfirmRestart(false); });
-                    }}>ตั้งคิวจากช็อตแรก</button>
-                    <button className="secondary" disabled={busy} onClick={() => setConfirmRestart(false)}>ยกเลิก</button>
+                    <button className="secondary" disabled={!canRun} onClick={() => void startRun()}>ตรวจทีละช็อต</button>
+                    {chromeHost?.storage && hasProgress &&
+                      <button className="secondary" disabled={busy} aria-expanded={confirmRestart} onClick={() => setConfirmRestart(!confirmRestart)}>เริ่มตอนใหม่</button>}
                   </div>
-                </div>
+                  {confirmRestart && hasProgress && (
+                    <div className="restart-box">
+                      <p>นำทุกช็อตกลับเข้าคิวจากช็อตแรก โดยเก็บภาพต้นทางและพรอมต์ที่แก้ไว้</p>
+                      <div className="run-controls">
+                        <button className="primary" disabled={busy} onClick={() => {
+                          void restartRun().then((ok) => { if (ok) setConfirmRestart(false); });
+                        }}>ตั้งคิวจากช็อตแรก</button>
+                        <button className="secondary" disabled={busy} onClick={() => setConfirmRestart(false)}>ยกเลิก</button>
+                      </div>
+                    </div>
+                  )}
+                </details>
               )}
             </section>
             <section className="queue" aria-labelledby="queue-title">
